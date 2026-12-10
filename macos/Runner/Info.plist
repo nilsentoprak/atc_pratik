@@ -28,5 +28,9 @@
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSMicrophoneUsageDescription</key>
+<string>Sesli komutlar için mikrofon erişimi gerekiyor.</string>
+<key>NSSpeechRecognitionUsageDescription</key>
+<string>Konuşmanı yazıya çevirmek için konuşma tanıma gerekiyor.</string>
 </dict>
 </plist>

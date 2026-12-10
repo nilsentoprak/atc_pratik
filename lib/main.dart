@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
 void main() => runApp(const AtcApp());
@@ -17,46 +20,198 @@ class AtcApp extends StatelessWidget {
           brightness: Brightness.dark,
           useMaterial3: true,
         ),
-        home: const FlightScreen(),
+        home: const ScenarioListScreen(),
       );
 }
 
-class Step {
+// ===========================================================================
+// VERİ: senaryolar ve adımlar
+// ===========================================================================
+
+class AtcStep {
   final String phase; // uçuş evresi etiketi
   final String tower; // kulenin söylediği
   final String expected; // beklenen geri okuma
-  const Step(this.phase, this.tower, this.expected);
+  const AtcStep(this.phase, this.tower, this.expected);
+}
+
+class Scenario {
+  final String id;
+  final String title;
+  final String description;
+  final IconData icon;
+  final List<AtcStep> steps;
+  const Scenario({
+    required this.id,
+    required this.title,
+    required this.description,
+    required this.icon,
+    required this.steps,
+  });
 }
 
 const callsign = 'Cessna one two three';
 
-const steps = <Step>[
-  Step(
-    'Taksi',
-    '$callsign, taxi to holding point runway three six via Alpha, hold short runway three six.',
-    'taxi to holding point runway three six via Alpha hold short runway three six $callsign',
+const scenarios = <Scenario>[
+  Scenario(
+    id: 'kalkis',
+    title: 'Kalkış ve tırmanış',
+    description: 'Taksiden kalkışa, transpondere ve tırmanışa kadar.',
+    icon: Icons.flight_takeoff,
+    steps: [
+      AtcStep(
+        'Taksi',
+        '$callsign, taxi to holding point runway three six via Alpha, hold short runway three six.',
+        'taxi to holding point runway three six via Alpha hold short runway three six $callsign',
+      ),
+      AtcStep(
+        'Kalkış',
+        '$callsign, wind three five zero degrees eight knots, runway three six, cleared for takeoff.',
+        'cleared for takeoff runway three six $callsign',
+      ),
+      AtcStep(
+        'Transponder',
+        '$callsign, squawk four five two one.',
+        'squawk four five two one $callsign',
+      ),
+      AtcStep(
+        'Tırmanış',
+        '$callsign, climb and maintain flight level niner zero.',
+        'climb and maintain flight level niner zero $callsign',
+      ),
+    ],
   ),
-  Step(
-    'Kalkış',
-    '$callsign, wind three five zero degrees eight knots, runway three six, cleared for takeoff.',
-    'cleared for takeoff runway three six $callsign',
+  Scenario(
+    id: 'inis',
+    title: 'Yaklaşma ve iniş',
+    description: 'Alçalma, frekans değişimi, iniş izni ve pisti boşaltma.',
+    icon: Icons.flight_land,
+    steps: [
+      AtcStep(
+        'Alçalma',
+        '$callsign, descend and maintain four thousand feet, QNH one zero one three.',
+        'descend and maintain four thousand feet QNH one zero one three $callsign',
+      ),
+      AtcStep(
+        'Frekans',
+        '$callsign, contact tower one one eight decimal seven.',
+        'contact tower one one eight decimal seven $callsign',
+      ),
+      AtcStep(
+        'İniş',
+        '$callsign, runway three six, wind calm, cleared to land.',
+        'cleared to land runway three six $callsign',
+      ),
+      AtcStep(
+        'Pisti boşalt',
+        '$callsign, vacate left via Charlie, taxi to apron.',
+        'vacate left via Charlie taxi to apron $callsign',
+      ),
+    ],
   ),
-  Step(
-    'Transponder',
-    '$callsign, squawk four five two one.',
-    'squawk four five two one $callsign',
-  ),
-  Step(
-    'Tırmanış',
-    '$callsign, climb and maintain flight level niner zero.',
-    'climb and maintain flight level niner zero $callsign',
-  ),
-  Step(
-    'İniş',
-    '$callsign, runway three six, cleared to land.',
-    'cleared to land runway three six $callsign',
+  Scenario(
+    id: 'acil',
+    title: 'Acil durum',
+    description: 'Mayday sonrası kulenin talimatlarını doğru geri oku.',
+    icon: Icons.warning_amber,
+    steps: [
+      AtcStep(
+        'Yön',
+        '$callsign, roger mayday, turn left heading two seven zero.',
+        'left heading two seven zero $callsign',
+      ),
+      AtcStep(
+        'Acil kod',
+        '$callsign, squawk seven seven zero zero.',
+        'squawk seven seven zero zero $callsign',
+      ),
+      AtcStep(
+        'Acil iniş',
+        '$callsign, runway two seven, cleared to land, emergency services standing by.',
+        'cleared to land runway two seven $callsign',
+      ),
+    ],
   ),
 ];
+
+// ===========================================================================
+// VERİ: deneme geçmişi (cihazda kalıcı)
+// ===========================================================================
+
+class Attempt {
+  final String scenarioId;
+  final String scenarioTitle;
+  final DateTime date;
+  final List<double> stepScores;
+
+  Attempt({
+    required this.scenarioId,
+    required this.scenarioTitle,
+    required this.date,
+    required this.stepScores,
+  });
+
+  double get average => stepScores.isEmpty
+      ? 0
+      : stepScores.reduce((a, b) => a + b) / stepScores.length;
+
+  Map<String, dynamic> toJson() => {
+        'scenarioId': scenarioId,
+        'scenarioTitle': scenarioTitle,
+        'date': date.toIso8601String(),
+        'stepScores': stepScores,
+      };
+
+  factory Attempt.fromJson(Map<String, dynamic> j) => Attempt(
+        scenarioId: j['scenarioId'] as String,
+        scenarioTitle: j['scenarioTitle'] as String,
+        date: DateTime.parse(j['date'] as String),
+        stepScores: (j['stepScores'] as List)
+            .map((e) => (e as num).toDouble())
+            .toList(),
+      );
+}
+
+class AttemptStore {
+  static const _key = 'attempts';
+
+  static Future<List<Attempt>> load() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getStringList(_key) ?? [];
+    final list = <Attempt>[];
+    for (final s in raw) {
+      try {
+        list.add(Attempt.fromJson(jsonDecode(s) as Map<String, dynamic>));
+      } catch (_) {
+        // bozuk kayıt varsa atla
+      }
+    }
+    return list;
+  }
+
+  static Future<void> add(Attempt a) async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getStringList(_key) ?? [];
+    raw.add(jsonEncode(a.toJson()));
+    await prefs.setStringList(_key, raw);
+  }
+
+  static Future<void> clear() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_key);
+  }
+}
+
+// ===========================================================================
+// YARDIMCILAR
+// ===========================================================================
+
+String percent(double v) => '%${(v * 100).round()}';
+
+String formatDate(DateTime d) {
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${two(d.day)}.${two(d.month)}.${d.year}  ${two(d.hour)}:${two(d.minute)}';
+}
 
 const _numMap = {
   'zero': '0', 'one': '1', 'two': '2', 'three': '3', 'tree': '3',
@@ -64,12 +219,19 @@ const _numMap = {
   'eight': '8', 'nine': '9', 'niner': '9',
 };
 
+// Puanlamada sayılmayan kelimeler ("118.7" tanınınca "decimal" kaybolmasın diye)
+const _ignored = {'decimal', 'point'};
+
 /// Sayıları ("four" / "4" / "45") tek tek rakamlara çevirir.
 List<String> tokenize(String s) {
   final out = <String>[];
   final cleaned = s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9 ]'), ' ');
   for (final w in cleaned.split(RegExp(r'\s+'))) {
-    if (w.isEmpty) continue;
+    if (w.isEmpty || _ignored.contains(w)) continue;
+        if (w == 'thousand') {
+      out.addAll(['0', '0', '0']);
+      continue;
+    }
     if (_numMap.containsKey(w)) {
       out.add(_numMap[w]!);
     } else if (RegExp(r'^\d+$').hasMatch(w)) {
@@ -81,10 +243,132 @@ List<String> tokenize(String s) {
   return out;
 }
 
-enum Phase { idle, tower, ready, listening, result, finished }
+// Konuşma tanıma tek bir kez başlatılır; her uçuş ekranı kendi
+// durum dinleyicisini buraya bağlar.
+final stt = SpeechToText();
+bool sttReady = false;
+void Function(String status)? sttStatusHandler;
+
+Future<bool> ensureStt() async {
+  if (sttReady) return true;
+  sttReady = await stt.initialize(
+    onError: (e) => debugPrint('stt: $e'),
+    onStatus: (s) => sttStatusHandler?.call(s),
+  );
+  return sttReady;
+}
+
+// ===========================================================================
+// EKRAN 1: Senaryo listesi (ana sayfa)
+// ===========================================================================
+
+class ScenarioListScreen extends StatefulWidget {
+  const ScenarioListScreen({super.key});
+
+  @override
+  State<ScenarioListScreen> createState() => _ScenarioListScreenState();
+}
+
+class _ScenarioListScreenState extends State<ScenarioListScreen> {
+  Map<String, double> best = {};
+
+  @override
+  void initState() {
+    super.initState();
+    loadBest();
+  }
+
+  Future<void> loadBest() async {
+    final attempts = await AttemptStore.load();
+    final m = <String, double>{};
+    for (final a in attempts) {
+      final cur = m[a.scenarioId];
+      if (cur == null || a.average > cur) m[a.scenarioId] = a.average;
+    }
+    if (mounted) setState(() => best = m);
+  }
+
+  Future<void> open(Scenario s) async {
+    // Uçuş ekranı bitince adım puanlarını geri döndürür.
+    final scores = await Navigator.push<List<double>>(
+      context,
+      MaterialPageRoute(builder: (_) => FlightScreen(scenario: s)),
+    );
+    if (scores == null || !mounted) return; // yarıda bırakıldı
+
+    await AttemptStore.add(Attempt(
+      scenarioId: s.id,
+      scenarioTitle: s.title,
+      date: DateTime.now(),
+      stepScores: scores,
+    ));
+    await loadBest();
+    if (!mounted) return;
+
+    final again = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+          builder: (_) => ResultScreen(scenario: s, scores: scores)),
+    );
+    if (again == true && mounted) open(s);
+  }
+
+  Future<void> openHistory() async {
+    await Navigator.push(
+        context, MaterialPageRoute(builder: (_) => const HistoryScreen()));
+    loadBest();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('ATC Telsiz Pratiği'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.history),
+            tooltip: 'Geçmiş',
+            onPressed: openHistory,
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Text('Çağrı adın: $callsign', style: text.titleMedium),
+          const SizedBox(height: 4),
+          const Text('Bir senaryo seç. Sağdaki değer o senaryodaki en iyi puanın.'),
+          const SizedBox(height: 16),
+          for (final s in scenarios)
+            Card(
+              child: ListTile(
+                leading: Icon(s.icon, size: 32),
+                title: Text(s.title),
+                subtitle: Text('${s.description}\n${s.steps.length} evre'),
+                isThreeLine: true,
+                trailing: Text(
+                  best[s.id] == null ? '—' : percent(best[s.id]!),
+                  style: text.titleMedium,
+                ),
+                onTap: () => open(s),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+// ===========================================================================
+// EKRAN 2: Uçuş pratiği
+// ===========================================================================
+
+enum Phase { idle, tower, ready, listening, result }
 
 class FlightScreen extends StatefulWidget {
-  const FlightScreen({super.key});
+  final Scenario scenario;
+  const FlightScreen({super.key, required this.scenario});
 
   @override
   State<FlightScreen> createState() => _FlightScreenState();
@@ -92,19 +376,21 @@ class FlightScreen extends StatefulWidget {
 
 class _FlightScreenState extends State<FlightScreen> {
   final tts = FlutterTts();
-  final stt = SpeechToText();
-  bool sttReady = false;
 
   Phase phase = Phase.idle;
   int step = 0;
   String heard = '';
   List<String> expectedTokens = [];
   List<bool> matched = [];
-  final List<double?> scores = List.filled(steps.length, null);
+  late final List<double?> scores =
+      List.filled(widget.scenario.steps.length, null);
+
+  List<AtcStep> get steps => widget.scenario.steps;
 
   @override
   void initState() {
     super.initState();
+    sttStatusHandler = onSttStatus;
     _init();
   }
 
@@ -112,20 +398,20 @@ class _FlightScreenState extends State<FlightScreen> {
     await tts.setLanguage('en-US');
     await tts.setSpeechRate(0.45);
     await tts.awaitSpeakCompletion(true);
-    sttReady = await stt.initialize(
-      onError: (e) => debugPrint('stt: $e'),
-      onStatus: (s) {
-        // Tanıyıcı kendiliğinden durursa (sessizlik vb.) sonucu göster.
-        if ((s == 'done' || s == 'notListening') && phase == Phase.listening) {
-          Future.delayed(const Duration(milliseconds: 400), finish);
-        }
-      },
-    );
+    await ensureStt();
     if (mounted) setState(() {});
+  }
+
+  void onSttStatus(String s) {
+    // Tanıyıcı kendiliğinden durursa (sessizlik vb.) sonucu göster.
+    if ((s == 'done' || s == 'notListening') && phase == Phase.listening) {
+      Future.delayed(const Duration(milliseconds: 400), finish);
+    }
   }
 
   @override
   void dispose() {
+    if (sttStatusHandler == onSttStatus) sttStatusHandler = null;
     tts.stop();
     stt.cancel();
     super.dispose();
@@ -157,9 +443,13 @@ class _FlightScreenState extends State<FlightScreen> {
   }
 
   Future<void> startListening() async {
-    if (!sttReady) {
+    final ok = await ensureStt();
+    if (!mounted) return;
+    if (!ok) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Mikrofon / konuşma tanıma izni yok ya da desteklenmiyor.')));
+          content: Text(
+              'Mikrofon / konuşma tanıma izni yok ya da desteklenmiyor.')));
+      setState(() => phase = Phase.ready);
       return;
     }
     setState(() {
@@ -187,6 +477,12 @@ class _FlightScreenState extends State<FlightScreen> {
   void finish() {
     if (!mounted || phase != Phase.listening) return;
     stt.stop();
+        if (heard.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Seni duyamadım, tekrar dene.')));
+      setState(() => phase = Phase.ready);
+      return;
+    }
     expectedTokens = tokenize(steps[step].expected);
     final pool = tokenize(heard);
     matched = [];
@@ -213,19 +509,12 @@ class _FlightScreenState extends State<FlightScreen> {
 
   void next() {
     if (step == steps.length - 1) {
-      setState(() => phase = Phase.finished);
+      // Puanları ana sayfaya geri gönder; kayıt ve sonuç ekranı orada.
+      Navigator.pop(context, scores.map((s) => s ?? 0.0).toList());
     } else {
       step++;
       startStep();
     }
-  }
-
-  void restart() {
-    for (var i = 0; i < scores.length; i++) {
-      scores[i] = null;
-    }
-    step = 0;
-    setState(() => phase = Phase.idle);
   }
 
   // --- Arayüz -------------------------------------------------------------
@@ -233,14 +522,10 @@ class _FlightScreenState extends State<FlightScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('ATC Telsiz Pratiği')),
+      appBar: AppBar(title: Text(widget.scenario.title)),
       body: Padding(
         padding: const EdgeInsets.all(16),
-        child: switch (phase) {
-          Phase.idle => idleView(),
-          Phase.finished => finishedView(),
-          _ => flightView(),
-        },
+        child: phase == Phase.idle ? idleView() : flightView(),
       ),
     );
   }
@@ -249,8 +534,10 @@ class _FlightScreenState extends State<FlightScreen> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.flight_takeoff, size: 72),
+            Icon(widget.scenario.icon, size: 72),
             const SizedBox(height: 16),
+            Text(widget.scenario.description, textAlign: TextAlign.center),
+            const SizedBox(height: 8),
             Text('Çağrı adın: $callsign',
                 style: Theme.of(context).textTheme.titleMedium),
             const SizedBox(height: 8),
@@ -293,9 +580,10 @@ class _FlightScreenState extends State<FlightScreen> {
                     trailing: IconButton(
                       icon: const Icon(Icons.replay),
                       tooltip: 'Tekrar dinle',
-                      onPressed: (phase == Phase.tower || phase == Phase.listening)
-                          ? null
-                          : () => tts.speak(s.tower),
+                      onPressed:
+                          (phase == Phase.tower || phase == Phase.listening)
+                              ? null
+                              : () => tts.speak(s.tower),
                     ),
                   ),
                 ),
@@ -306,7 +594,8 @@ class _FlightScreenState extends State<FlightScreen> {
                 ],
                 if (phase == Phase.result) ...[
                   const SizedBox(height: 16),
-                  const Text('Doğru geri okuma (yeşil = söyledin, kırmızı = eksik):'),
+                  const Text(
+                      'Doğru geri okuma (yeşil = söyledin, kırmızı = eksik):'),
                   const SizedBox(height: 8),
                   Wrap(
                     spacing: 6,
@@ -322,7 +611,7 @@ class _FlightScreenState extends State<FlightScreen> {
                     ],
                   ),
                   const SizedBox(height: 12),
-                  Text('Puan: %${((scores[step] ?? 0) * 100).round()}',
+                  Text('Puan: ${percent(scores[step] ?? 0)}',
                       style: Theme.of(context).textTheme.titleLarge),
                 ],
               ],
@@ -344,7 +633,9 @@ class _FlightScreenState extends State<FlightScreen> {
               Expanded(
                 child: FilledButton(
                   onPressed: next,
-                  child: Text(step == steps.length - 1 ? 'Bitir' : 'Sonraki evre'),
+                  child: Text(step == steps.length - 1
+                      ? 'Sonuçları gör'
+                      : 'Sonraki evre'),
                 ),
               ),
             ],
@@ -384,28 +675,160 @@ class _FlightScreenState extends State<FlightScreen> {
       ],
     );
   }
+}
 
-  Widget finishedView() {
-    final done = scores.whereType<double>().toList();
-    final avg = done.isEmpty ? 0.0 : done.reduce((a, b) => a + b) / done.length;
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
+// ===========================================================================
+// EKRAN 3: Sonuç
+// ===========================================================================
+
+class ResultScreen extends StatelessWidget {
+  final Scenario scenario;
+  final List<double> scores;
+  const ResultScreen({super.key, required this.scenario, required this.scores});
+
+  String feedback(double avg) {
+    if (avg >= 0.9) return 'Mükemmel! Kule seninle gurur duyar.';
+    if (avg >= 0.7) return 'İyi gidiyorsun, birkaç eksik var.';
+    return 'Biraz daha pratik yapmalısın.';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final avg = scores.isEmpty
+        ? 0.0
+        : scores.reduce((a, b) => a + b) / scores.length;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Sonuç')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
         children: [
-          const Icon(Icons.flight_land, size: 72),
-          const SizedBox(height: 16),
-          Text('Uçuş tamamlandı',
-              style: Theme.of(context).textTheme.headlineSmall),
+          Icon(scenario.icon, size: 72),
+          const SizedBox(height: 12),
+          Text(scenario.title,
+              style: text.headlineSmall, textAlign: TextAlign.center),
           const SizedBox(height: 8),
-          Text('Ortalama doğruluk: %${(avg * 100).round()}',
-              style: Theme.of(context).textTheme.titleLarge),
+          Text('Ortalama doğruluk: ${percent(avg)}',
+              style: text.titleLarge, textAlign: TextAlign.center),
+          const SizedBox(height: 4),
+          Text(feedback(avg), textAlign: TextAlign.center),
           const SizedBox(height: 16),
-          for (var i = 0; i < steps.length; i++)
-            Text('${steps[i].phase}: %${((scores[i] ?? 0) * 100).round()}'),
+          for (var i = 0; i < scores.length; i++)
+            ListTile(
+              leading: Icon(
+                scores[i] >= 0.8 ? Icons.check_circle : Icons.error_outline,
+                color: scores[i] >= 0.8 ? Colors.green : Colors.orange,
+              ),
+              title: Text(scenario.steps[i].phase),
+              trailing: Text(percent(scores[i]), style: text.titleMedium),
+            ),
           const SizedBox(height: 24),
-          FilledButton(onPressed: restart, child: const Text('Yeni uçuş')),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('Ana sayfa'),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: FilledButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('Tekrar uç'),
+                ),
+              ),
+            ],
+          ),
         ],
       ),
+    );
+  }
+}
+
+// ===========================================================================
+// EKRAN 4: Geçmiş denemeler
+// ===========================================================================
+
+class HistoryScreen extends StatefulWidget {
+  const HistoryScreen({super.key});
+
+  @override
+  State<HistoryScreen> createState() => _HistoryScreenState();
+}
+
+class _HistoryScreenState extends State<HistoryScreen> {
+  List<Attempt>? attempts;
+
+  @override
+  void initState() {
+    super.initState();
+    AttemptStore.load().then((a) {
+      if (mounted) setState(() => attempts = a.reversed.toList());
+    });
+  }
+
+  Future<void> clearAll() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Geçmiş silinsin mi?'),
+        content: const Text('Tüm denemeler ve en iyi puanlar silinecek.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Vazgeç')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Sil')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await AttemptStore.clear();
+    if (mounted) setState(() => attempts = []);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final list = attempts;
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Geçmiş denemeler'),
+        actions: [
+          if (list != null && list.isNotEmpty)
+            IconButton(
+              icon: const Icon(Icons.delete_outline),
+              tooltip: 'Geçmişi sil',
+              onPressed: clearAll,
+            ),
+        ],
+      ),
+      body: list == null
+          ? const Center(child: CircularProgressIndicator())
+          : list.isEmpty
+              ? const Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Text(
+                      'Henüz deneme yok.\nBir senaryoyu tamamladığında burada görünür.',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                )
+              : ListView.builder(
+                  itemCount: list.length,
+                  itemBuilder: (_, i) {
+                    final a = list[i];
+                    return ListTile(
+                      leading: const Icon(Icons.flight),
+                      title: Text(a.scenarioTitle),
+                      subtitle: Text(formatDate(a.date)),
+                      trailing: Text(percent(a.average),
+                          style: Theme.of(context).textTheme.titleMedium),
+                    );
+                  },
+                ),
     );
   }
 }
